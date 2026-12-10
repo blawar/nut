@@ -67,7 +67,7 @@ LANG_CODE = env("LANG_CODE", "en")
 REGION = env("REGION", "USA")
 TIMEOUT = float(env("TIMEOUT", "60"))
 
-UA = "Mozilla/5.0 (Nintendo Switch; ShopN; Nintendo Switch) AppleWebKit/613.0 (KHTML, like Gecko) NF/6.0.3.31.18 NintendoBrowser/5.1.0.56238"
+UA = "Mozilla/5.0 (Nintendo Switch; ShopN; Nintendo Switch) AppleWebKit/613.0 (KHTML, like Gecko) NF/6.0.3.31.19 NintendoBrowser/5.1.0.56242"
 
 H_CT = "Content-Type: application/json"
 H_ACCEPT = "Accept: application/graphql-response+json,application/json;q=0.9"
