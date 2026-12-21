@@ -56,9 +56,24 @@ def writeJsonFile(obj, path):
 #	global titles
 #	titles = None
 
+migrateLock = threading.Lock()
+migrated = False
+
+def migrateOnce():
+	'''runs migrateToZst the first time titledb is touched in a process; a no-op once no region .json is left'''
+	global migrated
+	with migrateLock:
+		if migrated:
+			return
+		migrated = True
+		if os.path.isdir('titledb'):
+			migrateToZst()
+
 def data(region=None, language=None):
 	global regionTitles
 	global titles
+
+	migrateOnce()
 
 	if region:
 		if region not in regionTitles:
@@ -373,7 +388,7 @@ def export(fileName='titles.txt', map=['id', 'rightsId', 'key', 'isUpdate', 'isD
 	with open(fileName, 'w', encoding='utf-8') as csv:
 		csv.write(buffer)
 
-def saveTitlesJson(newTitles, fileName='titledb/titles.json.zst'):
+def saveTitlesJson(newTitles, fileName='titledb/titles.json'):
 	confLock.acquire()
 	try:
 		j = {}
@@ -389,6 +404,11 @@ def saveTitlesJson(newTitles, fileName='titledb/titles.json.zst'):
 					k.setId(title.rightsId)
 			j[k.nsuId] = k.exportDict(True)
 		writeJsonFile(cleanJson(j), fileName)
+
+		# the .zst is on disk: drop the legacy uncompressed copy so it cannot be committed (titles.json stays, nut works on it)
+		legacy = fileName[:-len('.zst')] if fileName.endswith('.zst') else None
+		if legacy and legacy != TITLES_JSON and os.path.isfile(legacy):
+			os.unlink(legacy)
 	except BaseException:
 		confLock.release()
 		raise
@@ -504,6 +524,39 @@ class Queue:
 
 global queue
 queue = Queue()
+
+REGION_JSON_RE = re.compile(r'^[A-Z]{2}\.[a-z]{2}\.json$')
+
+def migrateToZst(directory='titledb', extra=(), delete=True):
+	'''one-time: <dir>/<REGION>.<lang>.json (plus any file names in extra) -> .json.zst, then the .json is deleted.
+	The .json is only deleted after the .zst has been decompressed again and matches it byte for byte.'''
+	import hashlib
+
+	def digest(stream):
+		h = hashlib.sha256()
+		for chunk in iter(lambda: stream.read(1 << 20), b''):
+			h.update(chunk)
+		return h.digest()
+
+	names = sorted(n for n in os.listdir(directory) if REGION_JSON_RE.match(n) or n in extra)
+	for name in names:
+		src = os.path.join(directory, name)
+		dst = src + '.zst'
+		tmpName = dst + '.tmp'
+
+		with open(src, 'rb') as rf, open(tmpName, 'wb') as f:
+			zstandard.ZstdCompressor(level=TITLES_ZST_LEVEL, write_checksum=True, threads=-1).copy_stream(rf, f, size=os.path.getsize(src))
+
+		with open(src, 'rb') as a, open(tmpName, 'rb') as b, zstandard.ZstdDecompressor().stream_reader(b) as d:
+			if digest(a) != digest(d):
+				os.unlink(tmpName)
+				raise RuntimeError('zst verification failed: ' + src)
+
+		srcSize = os.path.getsize(src)
+		os.replace(tmpName, dst)
+		if delete:
+			os.unlink(src)
+		Print.info('%s -> %s (%d -> %d bytes)' % (name, os.path.basename(dst), srcSize, os.path.getsize(dst)))
 
 def saveAll(fileName='titledb/titles.json'):
 	for region in Simba.REGIONS:
