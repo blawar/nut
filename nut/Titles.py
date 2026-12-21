@@ -23,6 +23,35 @@ titles = None
 nsuIdMap = {}
 regionTitles = {}
 
+def regionPath(region, language):
+	return 'titledb/%s.%s.json.zst' % (region, language)
+
+def readJsonFile(path):
+	'''json from path; .zst files are decompressed in memory'''
+	with open(path, 'rb') as f:
+		if path.endswith('.zst'):
+			with zstandard.ZstdDecompressor().stream_reader(f) as r:
+				return json.loads(r.read())
+		return json.loads(f.read().decode('utf-8-sig'))
+
+def writeJsonFile(obj, path):
+	'''json to path; .zst files are a single zstd frame (checksum + content size), written atomically'''
+	if not path.endswith('.zst'):
+		return nut.writeJson(obj, path)
+	os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+	tmpName = path + '.tmp'
+	try:
+		raw = json.dumps(obj, indent=4, sort_keys=True, ensure_ascii=False).encode('utf-8')
+		with open(tmpName, 'wb') as f:
+			f.write(zstandard.ZstdCompressor(level=TITLES_ZST_LEVEL, write_checksum=True, threads=-1).compress(raw))
+		os.replace(tmpName, path)
+	except BaseException:
+		try:
+			os.unlink(tmpName)
+		except BaseException:
+			pass
+		raise
+
 # def reset():
 #	global titles
 #	titles = None
@@ -36,17 +65,20 @@ def data(region=None, language=None):
 			regionTitles[region] = {}
 
 		if language not in regionTitles[region]:
-			filePath = 'titledb/%s.%s.json' % (region, language)
+			filePath = regionPath(region, language)
+			legacyPath = filePath[:-len('.zst')]
 			if os.path.isfile(filePath):
 				regionTitles[region][language] = loadTitlesJson(filePath)
+			elif os.path.isfile(legacyPath):
+				# uncompressed leftover: read it, the next saveRegion writes the .zst
+				regionTitles[region][language] = loadTitlesJson(legacyPath)
 			else:
 				try:
 					os.mkdir('titledb')
 				except BaseException:
 					pass
 
-				url = 'https://raw.githubusercontent.com/blawar/titledb/master/%s.%s.json' % (region, language)
-				# https://raw.githubusercontent.com/blawar/nut/master/titledb/HK.zh.json
+				url = 'https://raw.githubusercontent.com/blawar/titledb/master/%s.%s.json.zst' % (region, language)
 				nut.downloadFile(url, filePath)
 				if os.path.isfile(filePath):
 					regionTitles[region][language] = loadTitlesJson(filePath)
@@ -196,11 +228,10 @@ def loadTitlesJson(filePath='titledb/titles.json'):
 	try:
 		if os.path.isfile(filePath):
 			timestamp = time.perf_counter()
-			with open(filePath, encoding="utf-8-sig") as f:
-				for i, k in json.loads(f.read()).items():
-					newTitles[i] = Title.Title()
-					newTitles[i].__dict__ = k
-					newTitles[i].setId(i)
+			for i, k in readJsonFile(filePath).items():
+				newTitles[i] = Title.Title()
+				newTitles[i].__dict__ = k
+				newTitles[i].setId(i)
 
 			Print.info('loaded ' + filePath + ' in ' + str(time.perf_counter() - timestamp) + ' seconds')
 	except BaseException as e:
@@ -342,7 +373,7 @@ def export(fileName='titles.txt', map=['id', 'rightsId', 'key', 'isUpdate', 'isD
 	with open(fileName, 'w', encoding='utf-8') as csv:
 		csv.write(buffer)
 
-def saveTitlesJson(newTitles, fileName='titledb/titles.json'):
+def saveTitlesJson(newTitles, fileName='titledb/titles.json.zst'):
 	confLock.acquire()
 	try:
 		j = {}
@@ -357,7 +388,7 @@ def saveTitlesJson(newTitles, fileName='titledb/titles.json'):
 				if title and title.rightsId:
 					k.setId(title.rightsId)
 			j[k.nsuId] = k.exportDict(True)
-		nut.writeJson(cleanJson(j), fileName)
+		writeJsonFile(cleanJson(j), fileName)
 	except BaseException:
 		confLock.release()
 		raise
@@ -386,7 +417,7 @@ def save(fileName='titledb/titles.json', full=True):
 	confLock.release()
 
 def saveRegion(region, language):
-	saveTitlesJson(data(region, language), 'titledb/%s.%s.json' % (region, language))
+	saveTitlesJson(data(region, language), regionPath(region, language))
 
 # (attribute, multi-line) of the free text a Title carries
 TEXT_ATTRS = (('name', False), ('description', True), ('intro', True), ('publisher', False), ('developer', False))
@@ -411,7 +442,7 @@ def _cleanJson(value, key=None):
 	return value
 
 def regionModified(region, language):
-	return os.path.getmtime('titledb/%s.%s.json' % (region, language))
+	return os.path.getmtime(regionPath(region, language))
 
 class Queue:
 	def __init__(self):
@@ -477,6 +508,6 @@ queue = Queue()
 def saveAll(fileName='titledb/titles.json'):
 	for region in Simba.REGIONS:
 		for language in Simba.countryLanguages(region):
-			saveTitlesJson(data(region, language), 'titledb/%s.%s.json' % (region, language))
+			saveTitlesJson(data(region, language), regionPath(region, language))
 
 	save(fileName)
