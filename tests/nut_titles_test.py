@@ -5,8 +5,6 @@ import tempfile
 import unittest
 from unittest import mock
 
-import zstandard
-
 import nut
 from nut import Title
 from nut import Titles
@@ -24,7 +22,7 @@ def _regionTitle(titleId, nsuId, name):
 
 
 class TitlesTest(unittest.TestCase):
-	"""Tests for titles.json handling in nut/Titles.py (titledb tracks only titles.json.zst)
+	"""Tests for titles.json handling in nut/Titles.py
 	"""
 	def setUp(self):
 		tmp = tempfile.TemporaryDirectory()
@@ -33,41 +31,10 @@ class TitlesTest(unittest.TestCase):
 		os.chdir(tmp.name)
 		os.mkdir('titledb')
 
-		for name, value in (('titles', None), ('regionTitles', {}), ('titlesJsonSaved', False)):
+		for name, value in (('titles', None), ('regionTitles', {})):
 			patcher = mock.patch.object(Titles, name, value)
 			patcher.start()
 			self.addCleanup(patcher.stop)
-
-	def _writeZst(self, data):
-		with open(Titles.TITLES_ZST, 'wb') as f:
-			f.write(zstandard.ZstdCompressor().compress(data))
-
-	def test_load_restores_titles_from_zst(self):
-		self._writeZst(json.dumps({_BASE_ID: {'id': _BASE_ID, 'name': 'Kept'}}).encode('utf-8'))
-
-		Titles.load()
-
-		self.assertEqual(Titles.titles[_BASE_ID].name, 'Kept')
-		self.assertTrue(os.path.isfile(Titles.TITLES_JSON))
-
-	def test_load_prefers_existing_json(self):
-		self._writeZst(json.dumps({_BASE_ID: {'id': _BASE_ID, 'name': 'From zst'}}).encode('utf-8'))
-		with open(Titles.TITLES_JSON, 'w', encoding='utf-8') as f:
-			json.dump({_BASE_ID: {'id': _BASE_ID, 'name': 'From json'}}, f)
-
-		Titles.load()
-
-		self.assertEqual(Titles.titles[_BASE_ID].name, 'From json')
-
-	def test_load_stops_on_unreadable_zst(self):
-		with open(Titles.TITLES_ZST, 'wb') as f:
-			f.write(b'not a zstd frame')
-
-		with self.assertRaises(zstandard.ZstdError):
-			Titles.load()
-
-		self.assertIsNone(Titles.titles)
-		self.assertFalse(Titles.confLock.locked())
 
 	def test_save_titles_json_adds_no_empty_titles(self):
 		Titles.titles = {}
