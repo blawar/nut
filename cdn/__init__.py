@@ -13,7 +13,7 @@ from nut import Status
 from nut import Titles
 from cdn import common
 from cdn.common import nxCalibration, isValidCache
-from cdn import Aqua, Atum, Atumn, Pegasus, Sun, Superfly, Tigers
+from cdn import Aqua, Atum, Atumn, Pegasus, Sun, Tigers
 
 def makeEdgeRequest(method, url, hdArgs={}, start = None, end = None, accept = '*/*', token = None, debug = False):
 	if token is None:
@@ -64,11 +64,88 @@ def calc_sha256(fPath):
 	return hash.hexdigest()
 
 def version(titleId):
-	return Superfly.version(titleId)
+	"""Return the latest recommended version for a title.
+
+	Superfly (/v1/t/<id>/dv and /v1/a/<id>/dv) is deprecated.
+	Replacement: Pegasus GET /v1/apps/<titleId>/recommend-versions.
+
+	Returns a string (to match the old Superfly.version API) or None if unknown.
+	Prefers Application / Patch entries; falls back to the highest recommendVersion.
+	"""
+	if not titleId:
+		return None
+	try:
+		j = Pegasus.recommendVersions(titleId)
+	except Exception as e:
+		Print.error('pegasus recommend-versions failed: %s' % e)
+		return None
+
+	if not isinstance(j, dict):
+		return None
+
+	entries = j.get('recommendVersions') or []
+	if not entries:
+		return None
+
+	# Prefer Application or Patch; otherwise take the max recommendVersion
+	preferred = None
+	best = None
+	for e in entries:
+		if not isinstance(e, dict) or 'recommendVersion' not in e:
+			continue
+		try:
+			v = int(e['recommendVersion'])
+		except (TypeError, ValueError):
+			continue
+		cnmtType = e.get('cnmtType')
+		if cnmtType in ('Application', 'Patch'):
+			if preferred is None or v > preferred:
+				preferred = v
+		if best is None or v > best:
+			best = v
+
+	result = preferred if preferred is not None else best
+	return str(result) if result is not None else None
 
 def hacVersionList():
 	# tagaya was shut down in 23.0.0, pegasus is the only version list server
 	return Pegasus.hacVersionList()
+
+def getAddOns(titleId):
+	"""Return list of add-on (DLC) title ids for a base title.
+
+	Replacement for Superfly.getAddOns (old /v1/a/<id>/dv).
+	Uses Pegasus GET /v1/apps/<titleId>/recommend-versions and keeps
+	entries whose cnmtType is AddOnContent.
+	"""
+	if not titleId:
+		return []
+	try:
+		j = Pegasus.recommendVersions(titleId)
+	except Exception as e:
+		Print.error('pegasus recommend-versions failed: %s' % e)
+		return []
+
+	lst = []
+	for e in (j or {}).get('recommendVersions') or []:
+		if not isinstance(e, dict):
+			continue
+		if e.get('cnmtType') != 'AddOnContent':
+			continue
+		# cnmtId is the content meta id; for DLC the title id is usually derivable
+		# from it. Prefer an explicit title id field if the server ever sends one.
+		cid = e.get('titleId') or e.get('applicationId') or e.get('cnmtId')
+		if not cid:
+			continue
+		cid = str(cid).upper()
+		if not Titles.contains(cid):
+			Print.info('New DLC found: ' + cid)
+		try:
+			Titles.get(cid, None, None).setVersion(int(e.get('recommendVersion', 0)))
+		except Exception:
+			pass
+		lst.append(cid)
+	return lst
 
 def addFile(pfs0, name, data):
 	f = pfs0.add(name, len(data))
@@ -148,7 +225,28 @@ def downloadTitle(titleId, version = None, key = None):
 		return None
 
 	if version is None:
-		version = Superfly.version(titleId)
+		# Parameter name shadows the module-level version(); call Pegasus recommend-versions
+		try:
+			j = Pegasus.recommendVersions(titleId)
+			entries = (j or {}).get('recommendVersions') or []
+			preferred = best = None
+			for e in entries:
+				if not isinstance(e, dict) or 'recommendVersion' not in e:
+					continue
+				try:
+					v = int(e['recommendVersion'])
+				except (TypeError, ValueError):
+					continue
+				if e.get('cnmtType') in ('Application', 'Patch'):
+					if preferred is None or v > preferred:
+						preferred = v
+				if best is None or v > best:
+					best = v
+			result = preferred if preferred is not None else best
+			version = str(result) if result is not None else None
+		except Exception as e:
+			Print.error('pegasus recommend-versions failed: %s' % e)
+			version = None
 
 	Print.info('version %s\n' % (str(version)))
 
