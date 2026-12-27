@@ -32,11 +32,15 @@
 # The old tagaya layout ({"titles": [{"id", "version", "required_version"}]}) is still accepted
 # as a fallback. Unrecognized responses are dumped to cache/pegasus/ for inspection.
 #
-# Other endpoints documented in the Pegasus reference (recommend-versions, /v1/apps/search,
-# /v1/apps/<id>/latest/platforms) are not implemented here; this module only covers the
-# Tagaya replacement functionality.
+# Implemented endpoints (from pegasus.md):
+#   GET  /v1/versionlist
+#   GET  /v1/ratinglist
+#   GET  /v1/apps/<title id>/recommend-versions
+#   POST /v1/apps/search
+#   GET  /v1/apps/<title id>/latest/platforms   (method documented as "?" in the reference)
 
 import os
+import json
 from nut import Print
 from nut import Config
 import cdn
@@ -116,6 +120,20 @@ def parseVersionList(j):
 
 	return None
 
+def _getJson(path, kind, accept='application/json'):
+	"""Common helper for simple GET endpoints that return JSON."""
+	r = cdn.makeEdgeRequest('GET', host() + path, accept=accept, token=getEdgeToken())
+
+	if r.status_code != 200:
+		dumpResponse(r, kind)
+		raise IOError('pegasus %s returned HTTP %d' % (kind, r.status_code))
+
+	try:
+		return r.json()
+	except ValueError:
+		dumpResponse(r, kind)
+		raise IOError('pegasus %s is not JSON' % kind)
+
 def hacVersionList():
 	# Real client sends Accept: */* (not application/json). See header comments.
 	r = cdn.makeEdgeRequest('GET', host() + VERSION_LIST_PATH, accept='*/*', token=getEdgeToken())
@@ -138,14 +156,85 @@ def hacVersionList():
 	return result
 
 def ratingList():
-	r = cdn.makeEdgeRequest('GET', host() + RATING_LIST_PATH, accept='application/json', token=getEdgeToken())
+	return _getJson(RATING_LIST_PATH, 'ratinglist')
+
+def recommendVersions(titleId):
+	"""GET /v1/apps/<title id>/recommend-versions
+
+	Returns the JSON object containing at least:
+	  recommendVersions: [
+	    { cnmtId, cnmtType, recommendVersion },
+	    ...
+	  ]
+	cnmtType is one of: Application, Patch, DataPatch, AddOnContent
+	"""
+	titleId = normalizeTitleId(titleId)
+	path = '/v1/apps/%s/recommend-versions' % titleId
+	return _getJson(path, 'recommend-versions')
+
+def search(keys):
+	"""POST /v1/apps/search
+
+	keys: list of dicts, each with:
+	  applicationId   – title id (str or int)
+	  releaseVersion  – title version (int)
+
+	Returns the JSON object:
+	  {
+	    "unfounds": [...],
+	    "founds": [
+	      { "applicationId", "releaseVersion", "platforms": [...] },
+	      ...
+	    ]
+	  }
+	"""
+	if not isinstance(keys, (list, tuple)):
+		raise TypeError('keys must be a list of {applicationId, releaseVersion} objects')
+
+	body = {
+		'keys': [
+			{
+				'applicationId': normalizeTitleId(k['applicationId']),
+				'releaseVersion': int(k['releaseVersion']),
+			}
+			for k in keys
+		]
+	}
+
+	# Build headers compatible with the rest of the CDN layer.
+	try:
+		from cdn import common
+		headers = common.nimHeaders(
+			{'X-Nintendo-DenebEdgeToken': getEdgeToken()},
+			'application/json'
+		)
+		headers['Content-Type'] = 'application/json'
+	except Exception:
+		headers = {
+			'Accept': 'application/json',
+			'Content-Type': 'application/json',
+			'X-Nintendo-DenebEdgeToken': getEdgeToken(),
+		}
+
+	r = cdn.common.request('POST', host() + '/v1/apps/search', headers, data=json.dumps(body))
 
 	if r.status_code != 200:
-		dumpResponse(r, 'ratinglist')
-		raise IOError('pegasus rating list returned HTTP %d' % r.status_code)
+		dumpResponse(r, 'apps-search')
+		raise IOError('pegasus apps/search returned HTTP %d' % r.status_code)
 
 	try:
 		return r.json()
 	except ValueError:
-		dumpResponse(r, 'ratinglist')
-		raise IOError('pegasus rating list is not JSON')
+		dumpResponse(r, 'apps-search')
+		raise IOError('pegasus apps/search is not JSON')
+
+def latestPlatforms(titleId):
+	"""GET /v1/apps/<title id>/latest/platforms
+
+	The method verb is listed as "?" in the reference; GET is the natural choice
+	and matches the pattern of the other /v1/apps/... endpoints.
+	Returns the raw JSON response (structure not fully documented).
+	"""
+	titleId = normalizeTitleId(titleId)
+	path = '/v1/apps/%s/latest/platforms' % titleId
+	return _getJson(path, 'latest-platforms')
